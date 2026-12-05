@@ -72,7 +72,7 @@ jobs:
           DEV="${{ matrix.device }}"
           cp "devices/${DEV}/97-custom-init" files/etc/uci-defaults/97-custom-init
           echo "=== 97-custom-init (device: $DEV) ==="
-          grep -m2 -E "hostname|ssid" files/etc/uci-defaults/97-custom-init || true
+          grep -m3 -E "hostname='|WIFI_.*_SSID='" files/etc/uci-defaults/97-custom-init || true
           echo "=== 99-custom-settings tail ==="
           tail -8 files/etc/uci-defaults/99-custom-settings
 
