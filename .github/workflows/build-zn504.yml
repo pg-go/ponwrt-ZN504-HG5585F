@@ -46,16 +46,33 @@ env:
   CCACHE_MAXSIZE: 5G
 
 jobs:
+  setup:
+    name: Select devices
+    runs-on: ubuntu-24.04
+    outputs:
+      devices: ${{ steps.select.outputs.devices }}
+    steps:
+      - name: Select devices to build
+        id: select
+        run: |
+          case "${{ inputs.device }}" in
+            Moto) DEVICES='["moto"]' ;;
+            Pig) DEVICES='["pig"]' ;;
+            *) DEVICES='["moto", "pig"]' ;;
+          esac
+          echo "devices=$DEVICES" >> "$GITHUB_OUTPUT"
+          echo "Building devices: $DEVICES"
+
   build:
     name: Build HG5585F CT (${{ matrix.device == 'moto' && 'Moto' || 'Pig' }})
-    if: inputs.device == '全部' || !inputs.device || (inputs.device == 'Moto' && matrix.device == 'moto') || (inputs.device == 'Pig' && matrix.device == 'pig')
+    needs: setup
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
       contents: write
     strategy:
       matrix:
-        device: [moto, pig]
+        device: ${{ fromJSON(needs.setup.outputs.devices) }}
 
     steps:
       - name: Checkout repository
