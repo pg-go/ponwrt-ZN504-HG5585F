@@ -231,5 +231,18 @@ if uci -q get dropbear.main.DirectInterface >/dev/null 2>&1; then
     uci -q commit dropbear
 fi
 
-# __DEVICE_FRAGMENT__
+# 16. 放行 WAN 到本机 5006 端口（DUFS HTTPS）
+# （定制：DUFS 默认 HTTPS 5006，需从外网访问）
+if [ -z "$(uci -q get firewall.allow_dufs_5006)" ]; then
+    uci -q batch <<'UCIEOF'
+set firewall.allow_dufs_5006=rule
+set firewall.allow_dufs_5006.name='Allow-DUFS-5006'
+set firewall.allow_dufs_5006.src='wan'
+set firewall.allow_dufs_5006.proto='tcp'
+set firewall.allow_dufs_5006.dest_port='5006'
+set firewall.allow_dufs_5006.target='ACCEPT'
+commit firewall
+UCIEOF
+fi
+
 exit 0
