@@ -71,10 +71,6 @@ jobs:
         run: |
           DEV="${{ matrix.device }}"
           cp "devices/${DEV}/97-custom-init" files/etc/uci-defaults/97-custom-init
-          if [ "$DEV" = "moto" ]; then
-            sed -i '/^# __DEVICE_FRAGMENT__$/r devices/moto/99-dufs.fragment' files/etc/uci-defaults/99-custom-settings
-          fi
-          sed -i '/^# __DEVICE_FRAGMENT__$/d' files/etc/uci-defaults/99-custom-settings
           echo "=== 97-custom-init (device: $DEV) ==="
           grep -m2 -E "hostname|ssid" files/etc/uci-defaults/97-custom-init || true
           echo "=== 99-custom-settings tail ==="
