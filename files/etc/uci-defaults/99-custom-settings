@@ -38,11 +38,11 @@ if ! uci -q get firewall.@zone[1].network | grep -qw 'wan_6'; then
 fi
 uci -q commit firewall
 
-# 1.2 预置 LuCI 默认主题为 Maofan（保留 Vantage 可选）、提升 uhttpd 并发，并按需启用 HTTPS 监听（保持非强制跳转以兼容自定义 HTTP 端口）
+# 1.2 预置 LuCI 默认主题为 Aurora 主题（并注册主题列表）
+# （定制：上游默认 Maofan，只留 Aurora）
 uci -q batch <<'UCIEOF'
-set luci.themes.Vantage='/luci-static/vantage'
-set luci.themes.Maofan='/luci-static/maofan'
-set luci.main.mediaurlbase='/luci-static/maofan'
+set luci.themes.Aurora='/luci-static/aurora'
+set luci.main.mediaurlbase='/luci-static/aurora'
 commit luci
 set uhttpd.main.max_requests='16'
 set uhttpd.main.redirect_https='0'
@@ -73,69 +73,15 @@ for iface in default_radio0 default_radio1; do
 done
 uci -q commit wireless 2>/dev/null || true
 
-# 1.3 预置单线复用异 VLAN IPTV 桥接与端口隔离 (pon0.45 IGMP 上行 + pon0.50 组播下行)
-if [ -z "$(uci -q get network.iptv)" ]; then
-    uci -q batch <<'UCIEOF'
-set network.pon0_45=bridge-port
-set network.pon0_45.device='pon0.45'
-set network.pon0_45.isolate='1'
-
-set network.pon0_50=bridge-port
-set network.pon0_50.device='pon0.50'
-set network.pon0_50.isolate='1'
-set network.pon0_50.learning='0'
-
-set network.br_iptv=device
-set network.br_iptv.name='br-iptv'
-set network.br_iptv.type='bridge'
-set network.br_iptv.igmp_snooping='0'
-add_list network.br_iptv.ports='pon0.45'
-add_list network.br_iptv.ports='pon0.50'
-
-set network.iptv=interface
-set network.iptv.proto='static'
-set network.iptv.device='br-iptv'
-set network.iptv.ipaddr='169.254.50.2'
-set network.iptv.netmask='255.255.255.0'
-set network.iptv.defaultroute='0'
-set network.iptv.peerdns='0'
-set network.iptv.delegate='0'
-commit network
-UCIEOF
-fi
-
-if [ -z "$(uci -q get firewall.iptv)" ]; then
-    uci -q batch <<'UCIEOF'
-set firewall.iptv=zone
-set firewall.iptv.name='iptv'
-set firewall.iptv.input='DROP'
-set firewall.iptv.output='ACCEPT'
-set firewall.iptv.forward='DROP'
-add_list firewall.iptv.network='iptv'
-
-set firewall.allow_iptv_igmp=rule
-set firewall.allow_iptv_igmp.name='Allow-IPTV-IGMP'
-set firewall.allow_iptv_igmp.src='iptv'
-set firewall.allow_iptv_igmp.proto='igmp'
-set firewall.allow_iptv_igmp.target='ACCEPT'
-
-set firewall.allow_iptv_mcast=rule
-set firewall.allow_iptv_mcast.name='Allow-IPTV-Multicast'
-set firewall.allow_iptv_mcast.src='iptv'
-set firewall.allow_iptv_mcast.proto='udp'
-set firewall.allow_iptv_mcast.dest_ip='224.0.0.0/4'
-set firewall.allow_iptv_mcast.target='ACCEPT'
-commit firewall
-UCIEOF
-fi
-
+# 1.3（定制：用户没有 IPTV，上游的 pon0.45/pon0.50 + br-iptv + iptv 接口 + iptv 防火墙区整节删掉，默认不建）
 # 2. 预置 rtp2httpd 高性能组播/RTSP/FCC 代理参数
+# （定制：用户没有 IPTV，默认关掉；包仍保留在固件里，需要时在 LuCI 里勾选启用即可）
 if [ -f /etc/config/rtp2httpd ]; then
     uci -q delete rtp2httpd.@rtp2httpd[0]
     uci -q delete rtp2httpd.@instance[0]
     uci -q batch <<'UCIEOF'
 set rtp2httpd.main=instance
-set rtp2httpd.main.enabled='1'
+set rtp2httpd.main.enabled='0'
 del rtp2httpd.main.listen
 add_list rtp2httpd.main.listen='4022'
 set rtp2httpd.main.upstream_interface='br-iptv'
@@ -287,6 +233,20 @@ if uci -q get dropbear.main.DirectInterface >/dev/null 2>&1; then
     uci -q delete dropbear.main.DirectInterface
     uci -q delete dropbear.main._direct
     uci -q commit dropbear
+fi
+
+# 16. 放行 WAN 到本机 5006 端口（DUFS HTTPS）
+# （定制：DUFS 默认 HTTPS 5006，需从外网访问）
+if [ -z "$(uci -q get firewall.allow_dufs_5006)" ]; then
+    uci -q batch <<'UCIEOF'
+set firewall.allow_dufs_5006=rule
+set firewall.allow_dufs_5006.name='Allow-DUFS-5006'
+set firewall.allow_dufs_5006.src='wan'
+set firewall.allow_dufs_5006.proto='tcp'
+set firewall.allow_dufs_5006.dest_port='5006'
+set firewall.allow_dufs_5006.target='ACCEPT'
+commit firewall
+UCIEOF
 fi
 
 exit 0
