@@ -243,10 +243,12 @@ echo "✅ 已删除 feed 版 luci-app-dufs（只留 custom 版）"
 # codeload v1.14.8 tarball 的 sha256；feed 的 100-use-system-libcronet.patch
 # 已验过能干净打到 1.14.8 上；go.mod 要 Go 1.26，feed 的 Go 是 1.27，够。
 # 注意：feeds/packages/net/sing-box 是 feed 源码（实目录），
-# package/feeds/packages/net/sing-box 是 feeds install 建的软链，
-# rm -rf 不带尾斜杠只删链本身，不动 feed 源码。
+# 但 feeds install 建的软链是扁平的：package/feeds/packages/sing-box
+# （只取包名，不带 feed 里的 net/ 子目录；写错路径 rm -rf 会静默成功、
+# 软链还在，构建就会继续用 feed 版——2026-12-07 实测教训）。
+# 所以删完必须校验软链确实没了，删不掉就报错退出。
 SB_SRC="feeds/packages/net/sing-box"
-SB_LINK="package/feeds/packages/net/sing-box"
+SB_LINK="package/feeds/packages/sing-box"
 if [ ! -d "$SB_SRC" ]; then
   echo "::error::feed 里找不到 sing-box（$SB_SRC 不存在）"
   exit 1
@@ -259,6 +261,10 @@ sed -i -e 's/^PKG_VERSION:=.*/PKG_VERSION:=1.14.8/' \
 grep -qxF "PKG_VERSION:=1.14.8" "$PKG_DIR/sing-box/Makefile" || { echo "::error::sing-box 版本号没改上"; exit 1; }
 grep -qxF "PKG_HASH:=253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2" "$PKG_DIR/sing-box/Makefile" || { echo "::error::sing-box 哈希没改上"; exit 1; }
 rm -rf "$SB_LINK"
+if [ -e "$SB_LINK" ] || [ -L "$SB_LINK" ]; then
+  echo "::error::feed 版 sing-box 软链没删掉（$SB_LINK 还在），构建会继续用 feed 版"
+  exit 1
+fi
 echo "✅ sing-box 已升到 1.14.8（custom 版，feed 版已删）"
 
 # --- Momo：momo（sing-box 透明代理）+ luci-app-momo ---
