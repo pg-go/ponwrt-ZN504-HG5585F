@@ -238,34 +238,28 @@ rm -rf "package/feeds/luci/luci-app-dufs"
 echo "✅ 已删除 feed 版 luci-app-dufs（只留 custom 版）"
 
 # --- sing-box：升到最新正式版 1.14.8（feed 只有 1.14.3）---
-# 做法：拷一份 feed 版到 package/custom/sing-box，只改版本号+源码哈希，删掉 feed 软链。
+# 做法：直接改 feed 里的 Makefile（feeds/packages/net/sing-box/Makefile），
+# 只改版本号+源码哈希，不拷包、不删软链。
+# 2026-12-07 教训：拷到 package/custom/sing-box 会断掉相对引用
+#   include ../../lang/golang/golang-package.mk（feed 里指向
+#   feeds/packages/lang/golang/，custom 里变成不存在的 package/lang/golang/），
+#   致 GO_ARCH_DEPENDS 为空，生成的 Kconfig 出现空的 depends on，
+#   make defconfig 在 tmp/.config-package.in 报 syntax error，构建失败。
+# 所以 feed 包一律原地改版，别往 package/custom 里拷。
 # 1.14.8 是 SagerNet 2026-12-06 发布的正式版；哈希是事先算好的
 # codeload v1.14.8 tarball 的 sha256；feed 的 100-use-system-libcronet.patch
 # 已验过能干净打到 1.14.8 上；go.mod 要 Go 1.26，feed 的 Go 是 1.27，够。
-# 注意：feeds/packages/net/sing-box 是 feed 源码（实目录），
-# 但 feeds install 建的软链是扁平的：package/feeds/packages/sing-box
-# （只取包名，不带 feed 里的 net/ 子目录；写错路径 rm -rf 会静默成功、
-# 软链还在，构建就会继续用 feed 版——2026-12-07 实测教训）。
-# 所以删完必须校验软链确实没了，删不掉就报错退出。
-SB_SRC="feeds/packages/net/sing-box"
-SB_LINK="package/feeds/packages/sing-box"
-if [ ! -d "$SB_SRC" ]; then
-  echo "::error::feed 里找不到 sing-box（$SB_SRC 不存在）"
+SB_MAKEFILE="feeds/packages/net/sing-box/Makefile"
+if [ ! -f "$SB_MAKEFILE" ]; then
+  echo "::error::feed 里找不到 sing-box（$SB_MAKEFILE 不存在）"
   exit 1
 fi
-rm -rf "$PKG_DIR/sing-box"
-cp -a "$SB_SRC" "$PKG_DIR/sing-box"
 sed -i -e 's/^PKG_VERSION:=.*/PKG_VERSION:=1.14.8/' \
        -e 's/^PKG_HASH:=.*/PKG_HASH:=253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2/' \
-       "$PKG_DIR/sing-box/Makefile"
-grep -qxF "PKG_VERSION:=1.14.8" "$PKG_DIR/sing-box/Makefile" || { echo "::error::sing-box 版本号没改上"; exit 1; }
-grep -qxF "PKG_HASH:=253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2" "$PKG_DIR/sing-box/Makefile" || { echo "::error::sing-box 哈希没改上"; exit 1; }
-rm -rf "$SB_LINK"
-if [ -e "$SB_LINK" ] || [ -L "$SB_LINK" ]; then
-  echo "::error::feed 版 sing-box 软链没删掉（$SB_LINK 还在），构建会继续用 feed 版"
-  exit 1
-fi
-echo "✅ sing-box 已升到 1.14.8（custom 版，feed 版已删）"
+       "$SB_MAKEFILE"
+grep -qxF "PKG_VERSION:=1.14.8" "$SB_MAKEFILE" || { echo "::error::sing-box 版本号没改上"; exit 1; }
+grep -qxF "PKG_HASH:=253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2" "$SB_MAKEFILE" || { echo "::error::sing-box 哈希没改上"; exit 1; }
+echo "✅ sing-box 已升到 1.14.8（feed 版原地改版）"
 
 # --- Momo：momo（sing-box 透明代理）+ luci-app-momo ---
 # 源：nikkinikki-org/OpenWrt-momo（与 Nikki 同一开发者；内核是 sing-box，
