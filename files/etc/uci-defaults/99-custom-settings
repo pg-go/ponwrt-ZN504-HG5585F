@@ -12,11 +12,10 @@ if [ -f /etc/init.d/packet_steering ]; then
     /etc/init.d/packet_steering stop 2>/dev/null || true
 fi
 
-# 1.1 默认全开启 Firewall4 硬件流卸载、关闭 FullCone 与原生 mtu_fix，并接入 Honk/PPE 精确门控
+# 1.1 默认全开启 Firewall4 硬件流卸载、关闭原生 mtu_fix，并接入 Honk/PPE 精确门控
 uci -q batch <<'UCIEOF'
 set firewall.@defaults[0].flow_offloading='1'
 set firewall.@defaults[0].flow_offloading_hw='1'
-set firewall.@defaults[0].fullcone='0'
 set firewall.honk_ppe_gate=include
 set firewall.honk_ppe_gate.type='script'
 set firewall.honk_ppe_gate.path='/usr/libexec/honk-ppe-gate.sh'
