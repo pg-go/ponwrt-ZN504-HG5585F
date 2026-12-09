@@ -7,34 +7,43 @@ set -euo pipefail
 # - QWRT Optional: Samba4, GecoosAC, WOL Ultra
 # - Kahen Essence: Temperature RPC (/sbin/tempinfo), Footstrap Theme, Clean Feeds
 # - LeoooChen Essence: Line-rate PPPoE / XG-PON offload & High Throughput Buffers
-# - Honk eBPF & Tailscale: Zero-copy transparent proxy & secure mesh VPN
+# - Momo: sing-box proxy only; Nikki/honk removed; Tailscale not used
 
 echo "=== [PonWrt-ZN504] Preparing build dependencies and custom packages ==="
 
-# 1. 确保 luci-app-airoha-npu (NPU/PPE SoC 状态监控) 处于可用状态
-if [ ! -d "./package/luci-app-airoha-npu" ]; then
-    echo "--> Cloning luci-app-airoha-npu..."
-    git clone --depth 1 https://github.com/rchen14b/luci-app-airoha-npu.git ./package/luci-app-airoha-npu
-else
-    echo "[OK] luci-app-airoha-npu is present"
-fi
+# 1. 用 Enceka 版 luci-app-airoha-npu 替换树内版本（原 rchen14b 1.0.1）
+# Enceka 版 1.4.0：CPU 变频/温控持久化、PPE 按 MAC 下钻、WiFi 上行归属、零 fork 轮询；
+# 仓库无 tag，钉在已验证的提交 5b8bc1f；构建时现拉，树内版本不再使用。
+rm -rf ./package/luci-app-airoha-npu
+echo "--> Cloning Enceka luci-app-airoha-npu (1.4.0 @ 5b8bc1f)..."
+git clone https://github.com/Enceka/luci-app-airoha-npu.git ./package/luci-app-airoha-npu
+(cd ./package/luci-app-airoha-npu && git checkout 5b8bc1fdc2b0ae03ebe6769a7eab6605b9d30389)
+rm -rf ./package/luci-app-airoha-npu/.github ./package/luci-app-airoha-npu/screenshots
+rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
+
+# 1.5 用 Enceka 版 NPU 固件包替换树内版本（Moto-Pig-2 实验：修 5G 断连）
+# Enceka 版：98KB rv32.bin + 三项 TDMA 保护（长度护栏/双核交接定序/入队硬件锁，默认全开），
+# 钉在已验证的提交 4ca939ad；树内版本是 258KB rv32.bin，Makefile 没接保护脚本（patch_tdma_lock.py 是死文件）。
+# 驱动补丁不动，只换固件包；包名不变，进镜像靠 an7581.mk 的设备默认包列表。
+rm -rf ./package/firmware/airoha-en7581-mt7916-npu-firmware
+echo "--> Cloning Enceka NPU firmware package (4ca939ad)..."
+tmp_npu_fw="$(mktemp -d)"
+git clone --branch wifi/offload-fixes --filter=blob:none --sparse https://github.com/Enceka/ponwrt.git "$tmp_npu_fw/ponwrt"
+(cd "$tmp_npu_fw/ponwrt" && git sparse-checkout set package/firmware/airoha-en7581-mt7916-npu-firmware && git checkout 4ca939ad)
+cp -a "$tmp_npu_fw/ponwrt/package/firmware/airoha-en7581-mt7916-npu-firmware" ./package/firmware/
+rm -rf "$tmp_npu_fw"
+# 校验：三个保护脚本齐全，且 rv32.bin 是 Enceka 的 98KB 版
+for _f in tdma_length_guard pipeline_order tdma_enqueue_lock; do
+    [ -f "./package/firmware/airoha-en7581-mt7916-npu-firmware/tools/${_f}.py" ] || { echo "Error: missing tools/${_f}.py" >&2; exit 1; }
+done
+_rv32_sha="$(sha256sum ./package/firmware/airoha-en7581-mt7916-npu-firmware/files/en7581_MT7916_npu_rv32.bin | cut -d' ' -f1)"
+[ "$_rv32_sha" = "d74aa2f81214fda24725529a6000bb05c22c2da6f40dfd63f0c20ef067db08af" ] || { echo "Error: unexpected rv32.bin SHA256: $_rv32_sha" >&2; exit 1; }
+echo "[OK] Enceka NPU firmware package in place (rv32.bin 98KB, TDMA guards present)"
+rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
 
 # 2. 清理历史遗留 Momo 组件
 rm -rf ./package/luci-app-momo 2>/dev/null || true
-echo "[OK] Momo package removed, Honk & Tailscale ready"
-
-# 3. 集成 Kahen 精华：luci-theme-footstrap (轻量响应式主题)
-if [ ! -d "./package/luci-theme-footstrap" ]; then
-    echo "--> Importing luci-theme-footstrap..."
-    tmp_theme="$(mktemp -d)"
-    git clone --depth 1 https://github.com/VizzleTF/luci-theme-footstrap.git "$tmp_theme/footstrap"
-    if [ -d "$tmp_theme/footstrap/luci-theme-footstrap" ]; then
-        cp -a "$tmp_theme/footstrap/luci-theme-footstrap" ./package/luci-theme-footstrap
-    elif [ -f "$tmp_theme/footstrap/Makefile" ]; then
-        cp -a "$tmp_theme/footstrap" ./package/luci-theme-footstrap
-    fi
-    rm -rf "$tmp_theme"
-fi
+echo "[OK] Momo package removed"
 
 # 3.1 集成 MaoFan（猫点饭）主题与仪表盘 (maofan-data + luci-theme-maofan + luci-app-maofan)
 MAOFAN_COMMIT="938b93a515b83aab98c50393a21174984af80de6"
@@ -69,13 +78,13 @@ if [ -d "./package/maofan-data/root" ] && [ -f "./patches/06-maofan-collector-fa
     fi
 fi
 
-# 4. 集成 Kahen 精华：自动连接 autocore 温度检测至 LuCI 状态界面
+# 3. 集成 Kahen 精华：自动连接 autocore 温度检测至 LuCI 状态界面
 if [ -f "./scripts/integrate-temperature.py" ]; then
     echo "--> Running temperature integration..."
     python3 ./scripts/integrate-temperature.py . || true
 fi
 
-# 5. 集成 NNdroid 关键优化：EN7572 激光冷启动防抖 & LOID 补零方向与原始报文字节展示
+# 4. 集成 NNdroid 关键优化：EN7572 激光冷启动防抖 & LOID 补零方向与原始报文字节展示
 TOP_DIR="$(pwd)"
 if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" ]; then
     echo "--> Applying EN7572 burst laser latch recovery patch to pon_drivers..."
@@ -103,26 +112,6 @@ if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/03-pon-userspace-ipt
     ./scripts/feeds install -p pon_userspace -f || true
 fi
 
-# 6. 升级 tailscale 核心至最新稳定版 1.104.7 (安全网状互联)
-TAILSCALE_MK="./feeds/packages/net/tailscale/Makefile"
-if [ -f "$TAILSCALE_MK" ] && ! grep -q "PKG_VERSION:=1.104.7" "$TAILSCALE_MK"; then
-    echo "--> Updating tailscale to 1.104.7..."
-    sed -i -E \
-        -e 's/^PKG_VERSION:=.*$/PKG_VERSION:=1.104.7/' \
-        -e 's/^PKG_HASH:=.*$/PKG_HASH:=fa1c922b33d0f6db6b073800d7a62fa84081323d247b21547c63a98ed7ecac14/' \
-        "$TAILSCALE_MK"
-    rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
-fi
-
-# 7. 修复 ttyd 1.7.7 与 libwebsockets 5.1.0 外部 libuv 事件循环兼容问题（监听即退出）
-if [ -d "./feeds/packages/utils/ttyd" ] && [ -f "$TOP_DIR/patches/ttyd-101-run-libuv-loop-directly-for-lws-5.1.patch" ]; then
-    echo "--> Installing ttyd libwebsockets 5.1.0 event loop patch..."
-    mkdir -p ./feeds/packages/utils/ttyd/patches
-    cp -f "$TOP_DIR/patches/ttyd-101-run-libuv-loop-directly-for-lws-5.1.patch" \
-        ./feeds/packages/utils/ttyd/patches/101-run-libuv-loop-directly-for-lws-5.1.patch
-    ./scripts/feeds install -p packages -f ttyd || true
-fi
-
 # 7.1 修复 LuCI Web 刷写系统在大配置保留压缩超过 5 秒时过早重连刷新页面问题
 if [ -d "./feeds/luci" ] && [ -f "$TOP_DIR/patches/04-luci-flash-wait-offline-before-reconnect.patch" ]; then
     if ! grep -q "waitOfflineThenReconnect" "./feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js" 2>/dev/null; then
@@ -143,9 +132,236 @@ if [ -f "$RTP2HTTPD_INIT" ] && grep -q '\[ "\$val" -eq "1" \]' "$RTP2HTTPD_INIT"
     ./scripts/feeds install -p packages -f rtp2httpd || true
 fi
 
-# 8. 规避 Airoha 架构下非必要 feed 循环依赖 (如无用的 squeezelite 音频)
+# 5. 规避 Airoha 架构下非必要 feed 循环依赖 (如无用的 squeezelite 音频)
 if [ -L "./package/feeds/packages/squeezelite" ]; then
     rm -f "./package/feeds/packages/squeezelite"
+fi
+
+# =========================================================
+# 6. 定制软件（Moto 与 Pig 共用；来自 pg-go/OpenWrt-AN758X HG5585F-Moto）
+#    Momo（sing-box 内核，nikkinikki-org/OpenWrt-momo；honk 已去掉）。
+#    只拉取 configs/release.config 第 8 节里 =y 的那几个；
+#    feeds / 内核树已有的（natmap、upnp、iptv、usb-net、jq 等）不用拉。
+# =========================================================
+PKG_DIR="package/custom"
+mkdir -p "$PKG_DIR"
+
+clone() {  # clone <url> <dir> [branch]
+  local url="$1" dir="$2" br="$3"
+  [ -d "$dir" ] && { echo "已存在，跳过: $dir"; return 0; }
+  echo "--- git clone $url -> $dir ---"
+  if [ -n "$br" ]; then
+    git clone --depth 1 -b "$br" "$url" "$dir" 2>&1 | tail -3
+  else
+    git clone --depth 1 "$url" "$dir" 2>&1 | tail -3
+  fi
+  if [ -d "$dir" ]; then
+    echo "✅ 克隆成功: $dir"
+    return 0
+  fi
+  echo "::error::克隆失败: $url"
+  return 1
+}
+
+# --- EasyTier：easytier-noweb（预编译二进制）+ luci-app-easytier ---
+# 源：EasyTier/luci-app-easytier（monorepo，拷出子目录；整仓丢进 package/custom
+# 会让包名对不上）。本体不用 Rust 源码编译，Makefile 下载预编译二进制。
+ET_TMP="$(mktemp -d)/easytier"
+if ! clone https://github.com/EasyTier/luci-app-easytier "$ET_TMP" main; then
+  echo "::error::EasyTier/luci-app-easytier 拉取失败，easytier-noweb / luci-app-easytier 会被 defconfig 剔除"
+  exit 1
+fi
+for p in easytier-noweb luci-app-easytier; do
+  if [ ! -f "$ET_TMP/$p/Makefile" ]; then
+    echo "::error::$ET_TMP/$p/Makefile 不存在（上游改结构了？）"
+    exit 1
+  fi
+  rm -rf "$PKG_DIR/$p"
+  cp -a "$ET_TMP/$p" "$PKG_DIR/"
+  echo "✅ 已拷贝: $p"
+done
+rm -rf "$ET_TMP"
+
+# --- Aurora 主题 + 设置页 ---
+# --- Aurora 主题 + 设置页 ---
+# 源：eamonxg/luci-theme-aurora 与 eamonxg/luci-app-aurora-config（设置页，
+# 要求主题 ≥1.2.0）。两个仓库根目录就是包体（Makefile 在根目录），整仓拷
+# （去掉 .git）。注意：两仓默认分支是 master，不是 main。
+for repo in luci-theme-aurora luci-app-aurora-config; do
+  AU_TMP="$(mktemp -d)/aurora"
+  if ! clone "https://github.com/eamonxg/$repo" "$AU_TMP" master; then
+    echo "::error::eamonxg/$repo 拉取失败，$repo 会被 defconfig 剔除"
+    exit 1
+  fi
+  if [ ! -f "$AU_TMP/Makefile" ]; then
+    echo "::error::$AU_TMP/Makefile 不存在（上游改结构了？）"
+    exit 1
+  fi
+  rm -rf "$PKG_DIR/$repo"
+  cp -a "$AU_TMP" "$PKG_DIR/$repo"
+  rm -rf "$PKG_DIR/$repo/.git"
+  echo "✅ 已拷贝: $repo"
+  rm -rf "$AU_TMP"
+done
+
+# --- luci-app-netpath（NetPath 仪表盘）---
+# 源：pg-go/luci-app-netpath（用户自有项目）。包在子目录 luci-app-netpath/，
+# 拷出子目录；默认分支 main。
+NP_TMP="$(mktemp -d)/netpath"
+if ! clone https://github.com/pg-go/luci-app-netpath "$NP_TMP" main; then
+  echo "::error::pg-go/luci-app-netpath 拉取失败，luci-app-netpath 会被 defconfig 剔除"
+  exit 1
+fi
+if [ ! -f "$NP_TMP/luci-app-netpath/Makefile" ]; then
+  echo "::error::$NP_TMP/luci-app-netpath/Makefile 不存在（上游改结构了？）"
+  exit 1
+fi
+rm -rf "$PKG_DIR/luci-app-netpath"
+cp -a "$NP_TMP/luci-app-netpath" "$PKG_DIR/"
+echo "✅ 已拷贝: luci-app-netpath"
+rm -rf "$NP_TMP"
+
+# --- luci-app-harbor-file-pro（HarborFile Pro 文件管理）---
+# 源：whzhni1/luci-app-harbor-file-pro。包在子目录 luci-app-harbor-file-pro/，
+# 拷出子目录；纯 ucode 应用无编译，依赖 rpcd/ucode 系列标准包。
+# 钉在 v1.1.5（2026-11-26 教训）：上游 main 的 2.0.0（commit 8f83d18）
+# 把 Makefile 尾部的 $(eval $(call BuildPackage,...)) 删了，只留
+# include luci.mk，结果 make prepare-tmpinfo 扫不到它，构建直接报错退出。
+# 1.1.5 是 2026-11-23 成功构建过的版本；2.0.0 上游修好前别放开。
+HB_TMP="$(mktemp -d)/harbor"
+if ! clone https://github.com/whzhni1/luci-app-harbor-file-pro "$HB_TMP" v1.1.5; then
+  echo "::error::whzhni1/luci-app-harbor-file-pro 拉取失败，luci-app-harbor-file-pro 会被 defconfig 剔除"
+  exit 1
+fi
+if [ ! -f "$HB_TMP/luci-app-harbor-file-pro/Makefile" ]; then
+  echo "::error::$HB_TMP/luci-app-harbor-file-pro/Makefile 不存在（上游改结构了？）"
+  exit 1
+fi
+rm -rf "$PKG_DIR/luci-app-harbor-file-pro"
+cp -a "$HB_TMP/luci-app-harbor-file-pro" "$PKG_DIR/"
+echo "✅ 已拷贝: luci-app-harbor-file-pro"
+rm -rf "$HB_TMP"
+
+# --- luci-app-dufs（DUFS 文件服务器 LuCI 界面）---
+# 源：pg-go/luci-app-dufs（用户自有项目，内嵌 aarch64 dufs 二进制）。
+# 仓库根目录就是包体（Makefile 在根目录），整仓拷（去掉 .git）。
+DF_TMP="$(mktemp -d)/dufs"
+if ! clone https://github.com/pg-go/luci-app-dufs "$DF_TMP" main; then
+  echo "::error::pg-go/luci-app-dufs 拉取失败，luci-app-dufs 会被 defconfig 剔除"
+  exit 1
+fi
+if [ ! -f "$DF_TMP/Makefile" ]; then
+  echo "::error::$DF_TMP/Makefile 不存在（上游改结构了？）"
+  exit 1
+fi
+rm -rf "$PKG_DIR/luci-app-dufs"
+cp -a "$DF_TMP" "$PKG_DIR/luci-app-dufs"
+rm -rf "$PKG_DIR/luci-app-dufs/.git"
+echo "✅ 已拷贝: luci-app-dufs"
+rm -rf "$DF_TMP"
+
+# feed 里已有同名 luci-app-dufs（ImmortalWrt luci feed），且 feeds install 在
+# customize.sh 之前跑，所以构建时 custom 版与 feed 版同名并存，构建实际会用
+# feed 版（界面无 https、无 ipv6 列表，已实证）。必须删掉 feed 版，只留 custom 版。
+# 注意：package/feeds/luci/luci-app-dufs 是 feeds install 建的软链，
+# rm -rf 不带尾斜杠只删链本身，不动 feed 源码。
+rm -rf "package/feeds/luci/luci-app-dufs"
+echo "✅ 已删除 feed 版 luci-app-dufs（只留 custom 版）"
+
+# --- sing-box：升到最新正式版 1.14.8（feed 只有 1.14.3）---
+# 做法：直接改 feed 里的 Makefile（feeds/packages/net/sing-box/Makefile），
+# 只改版本号+源码哈希，不拷包、不删软链。
+# 2026-12-07 教训：拷到 package/custom/sing-box 会断掉相对引用
+#   include ../../lang/golang/golang-package.mk（feed 里指向
+#   feeds/packages/lang/golang/，custom 里变成不存在的 package/lang/golang/），
+#   致 GO_ARCH_DEPENDS 为空，生成的 Kconfig 出现空的 depends on，
+#   make defconfig 在 tmp/.config-package.in 报 syntax error，构建失败。
+# 所以 feed 包一律原地改版，别往 package/custom 里拷。
+# 1.14.8 是 SagerNet 2026-12-06 发布的正式版；哈希是事先算好的
+# codeload v1.14.8 tarball 的 sha256；feed 的 100-use-system-libcronet.patch
+# 已验过能干净打到 1.14.8 上；go.mod 要 Go 1.26，feed 的 Go 是 1.27，够。
+SB_MAKEFILE="feeds/packages/net/sing-box/Makefile"
+if [ ! -f "$SB_MAKEFILE" ]; then
+  echo "::error::feed 里找不到 sing-box（$SB_MAKEFILE 不存在）"
+  exit 1
+fi
+sed -i -e 's/^PKG_VERSION:=.*/PKG_VERSION:=1.14.8/' \
+       -e 's/^PKG_HASH:=.*/PKG_HASH:=253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2/' \
+       "$SB_MAKEFILE"
+grep -qxF "PKG_VERSION:=1.14.8" "$SB_MAKEFILE" || { echo "::error::sing-box 版本号没改上"; exit 1; }
+grep -qxF "PKG_HASH:=253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2" "$SB_MAKEFILE" || { echo "::error::sing-box 哈希没改上"; exit 1; }
+echo "✅ sing-box 已升到 1.14.8（feed 版原地改版）"
+
+# --- Momo：momo（sing-box 透明代理）+ luci-app-momo ---
+# 源：nikkinikki-org/OpenWrt-momo（与 Nikki 同一开发者；内核是 sing-box，
+# 不是 mihomo；配置是 sing-box JSON，UCI 在 /etc/config/momo）。
+# momo 2026.10.14 + luci-app-momo 1.2.2；momo 依赖 sing-box（>= 1.12，
+# 现用 custom 版 1.14.8，见上面 sing-box 块），不依赖 honk 的 v2ray-geodata。
+# 注意：sing-box 默认构建标签里没有 with_ebpf，所以默认的 momo 用不了 sing-box 的
+# eBPF 入站；要 eBPF 得改 sing-box 的构建标签（不在本次改动范围，先按默认编）。
+MO_TMP="$(mktemp -d)/momo"
+if ! clone https://github.com/nikkinikki-org/OpenWrt-momo "$MO_TMP" main; then
+  echo "::error::nikkinikki-org/OpenWrt-momo 拉取失败，momo / luci-app-momo 会被 defconfig 剔除"
+  exit 1
+fi
+if [ ! -f "$MO_TMP/momo/Makefile" ] || [ ! -f "$MO_TMP/luci-app-momo/Makefile" ]; then
+  echo "::error::$MO_TMP/momo/Makefile 或 luci-app-momo/Makefile 不存在（上游改结构了？）"
+  exit 1
+fi
+rm -rf "$PKG_DIR/momo" "$PKG_DIR/luci-app-momo"
+cp -a "$MO_TMP/momo" "$PKG_DIR/"
+cp -a "$MO_TMP/luci-app-momo" "$PKG_DIR/"
+echo "✅ 已拷贝: momo / luci-app-momo"
+rm -rf "$MO_TMP"
+
+# ---------------------------------------------------------
+# 让新包进入索引
+#   prepare-tmpinfo 直接扫 package/ 树（scan.mk: find -L package -maxdepth 5），
+#   package/custom/<pkg>/Makefile 深度 3，本来就会被扫到，不需要注册 feed。
+#   只删 tmp/.packageinfo 是不够的：prepare-tmpinfo 有 scan_unchanged 优化
+#   （拿 tmp/info/.scan-*.stamp 比 mtime），stamp 还在且没有更新的 Makefile
+#   时它会跳过扫描 —— 结果 .packageinfo 被删了却没人重建，索引反而空了。
+#   所以 stamp 也要一起删。
+# ---------------------------------------------------------
+if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
+  rm -f tmp/.packageinfo tmp/.targetinfo
+  rm -f tmp/info/.scan-packageinfo.stamp tmp/info/.scan-targetinfo.stamp
+  rm -f tmp/.config-package.in tmp/.config-target.in
+  echo ">>> make prepare-tmpinfo（重新扫描 package/ 树）"
+  make -s prepare-tmpinfo OPENWRT_BUILD= 2>&1 | tail -5 || true
+  echo "=========================================="
+  echo "包索引校验（判据：tmp/.packageinfo）"
+  echo "=========================================="
+  echo "package/custom 内容："
+  INDEX_MISS=""
+  for d in "$PKG_DIR"/*; do
+    [ -d "$d" ] || continue
+    n=$(basename "$d")
+    if grep -qx "Package: $n" tmp/.packageinfo 2>/dev/null; then
+      echo "  ✅ $n"
+    else
+      echo "  ❌ $n —— tmp/.packageinfo 里查不到"
+      INDEX_MISS="$INDEX_MISS $n"
+    fi
+  done
+  echo "------------------------------------------"
+  echo "tmp/.packageinfo 包总数: $(grep -c '^Package: ' tmp/.packageinfo 2>/dev/null || echo 0)"
+  echo "=========================================="
+  # 必装插件（configs/release.config 第 8 节里是 =y 的那几个）必须进索引，
+  # 否则 defconfig 会静默剔除。任一项没进索引，直接报错退出。
+  REQUIRED="easytier-noweb luci-app-easytier luci-theme-aurora luci-app-aurora-config luci-app-netpath luci-app-harbor-file-pro luci-app-dufs momo luci-app-momo"
+  HARD_MISS=""
+  for r in $REQUIRED; do
+    grep -qx "Package: $r" tmp/.packageinfo 2>/dev/null || HARD_MISS="$HARD_MISS $r"
+  done
+  if [ -n "$HARD_MISS" ]; then
+    echo "::error::以下必装插件未进入 tmp/.packageinfo，defconfig 会把 .config 里的 =y 静默剔除:$HARD_MISS"
+    echo "  已索引缺失清单:$INDEX_MISS"
+    exit 1
+  fi
+  [ -n "$INDEX_MISS" ] && echo "::warning::部分可选包未进入索引（不影响必装插件）:$INDEX_MISS"
+else
+  echo "未启用任何第三方插件"
 fi
 
 echo "=== [PonWrt-ZN504] Build preparation complete ==="
