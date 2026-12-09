@@ -1,8 +1,17 @@
-name: Build PonWrt (AN7581 All PON Models)
+name: Build PonWrt HG5585F CT (Moto-Pig-2)
 
 on:
   workflow_dispatch:
     inputs:
+      device:
+        description: '编译哪个设备（全部 / 只编 Moto / 只编 Pig）'
+        required: false
+        default: '全部'
+        type: choice
+        options:
+          - '全部'
+          - 'Moto'
+          - 'Pig'
       upload_release:
         description: 'Upload firmware to GitHub Releases'
         required: false
@@ -23,7 +32,6 @@ on:
     paths:
       - 'configs/**'
       - 'files/**'
-      - 'patches/**'
       - 'scripts/**'
       - 'target/**'
       - 'package/**'
@@ -35,32 +43,55 @@ concurrency:
 
 env:
   CCACHE_COMPILERCHECK: '%compiler% -dumpmachine; %compiler% -dumpversion'
-  CCACHE_MAXSIZE: 4G
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
-  BUILD_CACHE_PREFIX: ponwrt-build-zn504
+  CCACHE_MAXSIZE: 5G
 
 jobs:
+  setup:
+    name: Select devices
+    runs-on: ubuntu-24.04
+    outputs:
+      devices: ${{ steps.select.outputs.devices }}
+    steps:
+      - name: Select devices to build
+        id: select
+        run: |
+          case "${{ inputs.device }}" in
+            Moto) DEVICES='["moto"]' ;;
+            Pig) DEVICES='["pig"]' ;;
+            *) DEVICES='["moto", "pig"]' ;;
+          esac
+          echo "devices=$DEVICES" >> "$GITHUB_OUTPUT"
+          echo "Building devices: $DEVICES"
+
   build:
-    name: Build AN7581 All PON Models
+    name: Build HG5585F CT (${{ matrix.device == 'moto' && 'Moto' || 'Pig' }})
+    needs: setup
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
       contents: write
-      actions: write   # 供 cache-rollover 删除旧缓存
-
-    outputs:
-      cache_prefix: ${{ steps.cache-meta.outputs.prefix }}
-      cache_key: ${{ steps.cache-meta.outputs.key }}
+    strategy:
+      matrix:
+        device: ${{ fromJSON(needs.setup.outputs.devices) }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compute build cache key
-        id: cache-meta
+      - name: Stamp build date into firmware version
         run: |
-          echo "prefix=${BUILD_CACHE_PREFIX}" >> "$GITHUB_OUTPUT"
-          echo "key=${BUILD_CACHE_PREFIX}-${{ github.sha }}-${{ hashFiles('configs/*.config', 'feeds.conf.default') }}" >> "$GITHUB_OUTPUT"
+          REV="$(./scripts/getver.sh)"
+          echo "${REV}-$(TZ=Asia/Shanghai date +%Y%m%d)" > version
+          echo "Firmware version: $(cat version)"
+
+      - name: Apply device overlay
+        run: |
+          DEV="${{ matrix.device }}"
+          cp "devices/${DEV}/97-custom-init" files/etc/uci-defaults/97-custom-init
+          echo "=== 97-custom-init (device: $DEV) ==="
+          grep -m3 -E "hostname='|WIFI_.*_SSID='" files/etc/uci-defaults/97-custom-init || true
+          echo "=== 99-custom-settings tail ==="
+          tail -8 files/etc/uci-defaults/99-custom-settings
 
       - name: Free build space
         run: |
@@ -89,6 +120,14 @@ jobs:
           done
           exit 1
 
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: ponwrt-dl-zn504-${{ hashFiles('feeds.conf.default', 'configs/*.config') }}
+          restore-keys: |
+            ponwrt-dl-zn504-
+
       - name: Update and install feeds
         run: |
           ./scripts/feeds update -a
@@ -98,32 +137,17 @@ jobs:
         run: |
           bash ./scripts/customize.sh
 
-      - name: Restore Build Cache
-        id: cache-restore
+      - name: Restore compiler ccache
         if: (github.event.inputs.cache_mode || '使用缓存') != '不使用缓存'
         uses: actions/cache/restore@v4
         with:
-          path: |
-            .ccache
-            staging_dir/host*
-            staging_dir/tool*
-          key: ${{ steps.cache-meta.outputs.key }}
+          path: .ccache
+          key: ponwrt-ccache-zn504-${{ hashFiles('configs/*.config') }}-${{ github.sha }}
           restore-keys: |
-            ${{ env.BUILD_CACHE_PREFIX }}-
+            ponwrt-ccache-zn504-${{ hashFiles('configs/*.config') }}-
+            ponwrt-ccache-zn504-
 
-      - name: Prepare Restored Build Cache
-        if: (github.event.inputs.cache_mode || '使用缓存') != '不使用缓存' && steps.cache-restore.outputs.cache-matched-key != ''
-        run: |
-          # 刷新 host/tool 工具链 stamp 时间戳，避免 make 把已编译工具判定为过期
-          find ./staging_dir -type d -name "stamp" -not -path "*target*" | while read -r DIR; do
-            find "$DIR" -type f -exec touch {} +
-          done
-          # tmp/.build 告知 OpenWrt 构建系统已完成过一轮构建
-          mkdir -p ./tmp
-          echo "1" > ./tmp/.build
-          echo "restored build cache: ${{ steps.cache-restore.outputs.cache-matched-key }}"
-
-      - name: Configure AN7581 targets
+      - name: Configure for HG5585F CT (${{ matrix.device == 'moto' && 'Moto' || 'Pig' }})
         run: |
           ./scripts/kconfig.pl + \
             configs/an7581.config \
@@ -139,44 +163,39 @@ jobs:
       - name: Download package sources
         run: make download -j"$(nproc)"
 
-      - name: Clear ccache for full recompile
-        if: github.event.inputs.cache_mode == '重新编译'
-        run: |
-          # 保留已恢复的 host/tool 工具链，仅清空 .ccache 强制重编所有 .o
-          [ -x staging_dir/host/bin/ccache ] && staging_dir/host/bin/ccache -C || true
-          echo "ccache cleared: toolchain cache kept, object cache dropped"
-
       - name: Compile firmware
         run: |
-          [ -x staging_dir/host/bin/ccache ] && staging_dir/host/bin/ccache -z || true
+          [ -x staging_dir/host/bin/ccache ] && CCACHE_DIR=$PWD/.ccache staging_dir/host/bin/ccache -z || true
           make -j"$(nproc)" || make -j1 V=s
 
-      - name: Save Build Cache
-        if: success() && (github.event.inputs.cache_mode || '使用缓存') != '不使用缓存' && steps.cache-restore.outputs.cache-hit != 'true'
+      - name: Save compiler ccache
+        if: always() && ((github.event.inputs.cache_mode || '使用缓存') != '不使用缓存')
         uses: actions/cache/save@v4
         with:
-          path: |
-            .ccache
-            staging_dir/host*
-            staging_dir/tool*
-          key: ${{ steps.cache-meta.outputs.key }}
+          path: .ccache
+          key: ponwrt-ccache-zn504-${{ hashFiles('configs/*.config') }}-${{ github.sha }}
 
       - name: Show compiler cache statistics
-        if: always() && (github.event.inputs.cache_mode || '使用缓存') != '不使用缓存'
+        if: always() && ((github.event.inputs.cache_mode || '使用缓存') != '不使用缓存')
         run: |
-          [ -x staging_dir/host/bin/ccache ] && staging_dir/host/bin/ccache -s || true
+          [ -x staging_dir/host/bin/ccache ] && CCACHE_DIR=$PWD/.ccache staging_dir/host/bin/ccache -s || true
 
       - name: Organize output files
         run: |
           mkdir -p output
-          find bin/targets/airoha/an7581/ -maxdepth 1 -type f \
-            \( -name "*-sysupgrade.itb" -o -name "*-recovery.itb" -o -name "*.manifest" \) \
-            -exec cp {} output/ \;
+          find bin/targets/airoha/an7581/ -type f \( -name "*zn504*" -o -name "*hg5585f-ct*" -o -name "*hg5585f-cu*" \) ! -name "*usb-sfp*" \( -name "*sysupgrade.itb" -o -name "*recovery.itb" -o -name "*manifest" \) -exec cp {} output/ \;
           cd output
-          for file in *; do
+          DEV="${{ matrix.device == 'moto' && 'Moto' || 'Pig' }}"
+          for f in *.itb *manifest; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *fiberhome*) mv "$f" "${DEV}-fiberhome${f##*fiberhome}" ;;
+              *) mv "$f" "${DEV}-${f}" ;;
+            esac
+          done
+          for file in $(ls * 2>/dev/null); do
             [ -f "$file" ] && sha256sum "$file" > "${file}.sha256"
           done
-          sha256sum *.itb *.manifest 2>/dev/null > sha256sums.txt || true
           echo "=== Generated Firmware Artifacts ==="
           ls -lh
           echo "FIRMWARE_DIR=$PWD" >> $GITHUB_ENV
@@ -184,128 +203,84 @@ jobs:
       - name: Upload Firmware Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PonWrt-AN7581-PON-enhanced-firmware
+          name: PonWrt-HG5585F-CT-Moto-Pig-2-${{ matrix.device == 'moto' && 'Moto' || 'Pig' }}-firmware
           path: output/*
           retention-days: 14
 
       - name: Generate release tag
         id: tag
-        if: github.ref == 'refs/heads/master' && github.event.inputs.upload_release != 'false'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          CUR_SHA: ${{ github.sha }}
+        if: github.event.inputs.upload_release != 'false'
         run: |
-          TS=$(date +'%Y.%m.%d-%H%M')
-          TAG="v${TS}"
-          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "release_name=PonWrt AN7581 全型号 PON 聚合增强固件 [Wi-Fi WED/NPU] (${TAG})" >> "$GITHUB_OUTPUT"
+          echo "release_tag=v$(date +'%Y.%m.%d-%H%M')-${{ matrix.device }}" >> $GITHUB_OUTPUT
 
-          PREV_TAG=$(gh api "repos/${GH_REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)
-          if [ -n "$PREV_TAG" ]; then
-            CMP_JSON=$(mktemp)
-            if gh api "repos/${GH_REPO}/compare/${PREV_TAG}...${CUR_SHA}" > "$CMP_JSON" 2>/dev/null; then
-              python3 - "$PREV_TAG" "$CUR_SHA" "$GH_REPO" "$TAG" "$CMP_JSON" > release_notes.md << 'PYEOF'
-          import json, sys
-
-          prev_tag, cur_sha, repo, new_tag, path = sys.argv[1:6]
-          with open(path, "r", encoding="utf-8") as f:
-              data = json.load(f)
-
-          commits = data.get("commits") or []
-          head_short = cur_sha[:7]
-          base_short = (data.get("base_commit") or {}).get("sha", "")[:7]
-          lines = [
-              f"## 相比上一版（`{prev_tag}`）的更新说明",
-              "",
-              f"本版本基于 `{base_short}..{head_short}` 自动生成，**仅包含相对上一版 `{prev_tag}` 的变更**：",
-              "",
-          ]
-          visible = []
-          for c in commits:
-              msg = (c.get("commit") or {}).get("message") or ""
-              lines_msg = msg.splitlines()
-              title = lines_msg[0].strip() if lines_msg else ""
-              body = "\n".join(lines_msg[1:]).strip() if len(lines_msg) > 1 else ""
-              sha = (c.get("sha") or "")[:7]
-              if not title or "[skip ci]" in title:
-                  continue
-              visible.append(f"- `{sha}` {title}")
-              if body:
-                  visible.extend(["", body, ""])
-
-          if visible:
-              lines.extend(visible)
-          else:
-              lines.append(f"- 当前相对 `{prev_tag}` 无新增代码提交（手动触发或流程更新重建）。")
-
-          lines.extend([
-              "",
-              f"**完整对比**：[`{prev_tag}...{new_tag}`](https://github.com/{repo}/compare/{prev_tag}...{cur_sha})",
-          ])
-          print("\n".join(lines))
-          PYEOF
-            fi
-            rm -f "$CMP_JSON"
-          fi
-
-          if [ ! -s release_notes.md ]; then
-            HEAD_TITLE=$(git log -1 --pretty=%s 2>/dev/null || echo "自动化编译发布")
-            printf "## 更新说明（\`%s\`）\n\n- \`%s\` %s\n" "$TAG" "${CUR_SHA:0:7}" "$HEAD_TITLE" > release_notes.md
-          fi
-
-      - name: Upload firmware to GitHub Release
+      - name: Upload firmware to GitHub Release (Moto)
         uses: softprops/action-gh-release@v2
-        if: github.ref == 'refs/heads/master' && github.event.inputs.upload_release != 'false'
+        if: github.event.inputs.upload_release != 'false' && matrix.device == 'moto'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ steps.tag.outputs.release_tag }}
-          name: ${{ steps.tag.outputs.release_name }}
-          prerelease: false
-          body_path: release_notes.md
+          name: PonWrt HG5585F CT (Moto-Pig-2 Moto) 聚合增强固件 (${{ steps.tag.outputs.release_tag }})
+          body: |
+            ## PonWrt HG5585F CT (Moto-Pig-2 Moto) 定制固件
+            基于上游 70510efa（2026-12-09 底包，PPE1/2.5G lan1 与 IPv6 硬件加速修复已合入），只编 fiberhome_hg5585f-ct 一个机型。
+
+            ### 代理：Momo（sing-box 透明代理，honk 已去掉）
+            - **Momo**（momo + luci-app-momo，sing-box 1.14.0 内核）：接管全部代理。
+            - **honk、Nikki 已去掉**（2026-11-27 改用 momo）。
+            - **Tailscale 未编入**（上游新加的 Mesh VPN，Moto 没要；要的话说一声再加）。
+
+            ### 去掉的
+            - luci-app-ddns、luci-app-ttyd（含中文包）、luci-theme-argon、luci-theme-bootstrap、luci-theme-footstrap；主题只剩 Aurora。
+
+            ### 加上的（Moto 定制）
+            - EasyTier、NetPath、Harbor、DUFS、NATMap、UPnP、openssh-sftp-server、jq、USB 上网卡驱动、kmod-fs-ntfs3、kmod-inet-diag。
+            - USB 3.0 移动硬盘（DUFS 用）：kmod-usb-core、kmod-usb3、kmod-usb-xhci-hcd、kmod-usb-xhci-mtk、kmod-usb-storage、kmod-usb-storage-uas、kmod-scsi-core、block-mount、kmod-fs-ext4/vfat/exfat。
+            - ZRAM（zram-swap + kmod-zram，99 里 256MB zstd）。
+
+            ### 首次启动
+            - LAN：`172.16.6.1/24`；Wi-Fi：Moto / Moto_5G（国家代码 CN，5G 默认 HE160）；lan1 已改为 wan1（dhcp）+ wan1_6（dhcpv6），进 wan 防火墙区；pon0 不动。
+            - 主题 Aurora；主机名 Moto。
+            - fstab anon_mount='1'（自动挂载未配置的磁盘分区）。
+
+            ### 保留的上游特性
+            - PPE 硬件流卸载（补丁 932 已加固 + 新增 995 NPU 邮箱门铃修复）；FullCone 默认关闭（上游 11-30 改动）；调优已整合为单一 sysctl + ponwrt-net-tuning.sh；airoha-npu、tempinfo、pin-wifi-cpus、cpufreq / diskman / hqos / coremark / htop / yq；16MB TCP 缓冲 + NOTRACK；ZRAM 256MB 04:30；Asia/Shanghai。
+            - USB 3.0 + USB2 灯：CT 的 USB2 口已焊 USB 3.0 座子，DTS 的 usb0 超速锁已删（硬盘应跑 5000M）；01_leds 已补 USB 2 灯；release.config 已加 `CONFIG_PACKAGE_kmod-usb-ledtrig-usbport=y`。注意：USB 3.0 灯（blue:usb-2）硬件没接，不亮是正常的；USB 2.0 灯正常。
+            - 固件版本号带编译日期：LuCI 状态页的固件版本显示 `PonWrt SNAPSHOT r0-<短 SHA>-<YYYYMMDD>`，一眼看出是哪天编的。
+
+            ### 刷机
+            - 用 LuCI 备份/升级刷 `Moto-fiberhome_hg5585f-ct-squashfs-sysupgrade.itb`；首次刷建议不保留配置。
+            - 刷后验证：`lsusb -t` 硬盘应在 5000M；USB 2.0 灯亮；`ls /sys/kernel/btf/vmlinux` 应存在。
+
           files: output/*
 
-  cache-rollover:
-    name: Roll build cache generations
-    needs: build
-    if: always() && needs.build.result == 'success' && (github.event.inputs.cache_mode || '使用缓存') != '不使用缓存'
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-    concurrency:
-      group: ponwrt-cache-rollover-${{ github.ref }}-${{ needs.build.outputs.cache_prefix }}
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
-
-    steps:
-      - name: Roll build cache
+      - name: Upload firmware to GitHub Release (Pig)
+        uses: softprops/action-gh-release@v2
+        if: github.event.inputs.upload_release != 'false' && matrix.device == 'pig'
         env:
-          BUILD_CACHE_PREFIX: ${{ needs.build.outputs.cache_prefix }}
-          BUILD_CACHE_KEY: ${{ needs.build.outputs.cache_key }}
-        run: |
-          set -euo pipefail
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.tag.outputs.release_tag }}
+          name: PonWrt HG5585F CT (Moto-Pig-2 Pig) 聚合增强固件 (${{ steps.tag.outputs.release_tag }})
+          body: |
+            ## PonWrt HG5585F CT (Moto-Pig-2 Pig) 定制固件
+            与 Moto 同底版（上游 70510efa），只编 fiberhome_hg5585f-ct 一个机型。
 
-          # 仅当本次缓存已成功写入时才轮转，避免旧缓存已删而新缓存未存
-          CURRENT=$(gh cache list --repo "$GH_REPO" --key "$BUILD_CACHE_KEY" \
-            --ref "$GITHUB_REF" --limit 100 --json key --jq '.[].key')
+            ### 上游基线更新
+            - **内核 BTF 已进上游**：`CONFIG_KERNEL_DEBUG_INFO_BTF=y` 等写进 release.config。
+            - **AN4475-G2 新机型支持**：上游新增，本分支只编 CT，其余 11 个机型已在 release.config 里关掉。
+            - **FullCone 默认关闭**：上游 11-30 改动，防火墙 fullcone='0'；内网 UDP 123 校时重定向到本机 NTP。
+            - **RTL8221B LED、低延迟抢占（250Hz + PREEMPT）、PPE 补丁 931+932**：上游原样保留。
 
-          if ! grep -qxF "$BUILD_CACHE_KEY" <<< "$CURRENT"; then
-            echo "skip cache rollover: current cache is not available yet"
-            exit 0
-          fi
+            ### Pig 定制（与 Moto 的区别）
+            - **主题只留 Aurora**：去 ttyd、footstrap、argon、bootstrap、ddns；Vantage 已去掉。
+            - **代理用 Momo，不用 honk/Nikki**：honk 四件套、Nikki 三件套已去掉，**Momo 三件套（sing-box + momo + luci-app-momo）在**；v2ray-geodata 已去掉。
+            - **自带软件**：EasyTier、NetPath 仪表盘、Harbor 文件管理、DUFS（5006）、NATMap、UPnP、USB 网卡驱动、ntfs3。
+            - **USB 3.0 + USB2 灯**：CT 的 USB2 口已焊 USB 3.0 座子，DTS 的 usb0 超速锁已删（硬盘应跑 5000M）；01_leds 已补 USB 2 灯；release.config 已加 `CONFIG_PACKAGE_kmod-usb-ledtrig-usbport=y`。
+            - **固件版本号带编译日期**：LuCI 状态页显示 `PonWrt SNAPSHOT r0-<短 SHA>-<YYYYMMDD>`，一眼看出是哪天编的。
+            - **网络/LAN**：LAN 172.16.9.1/24，lan1 不改 WAN、仍是 LAN 口，WiFi Pig/Pig_5G。
 
-          # 删除同前缀下的旧世代缓存，只保留当前 key
-          gh cache list --repo "$GH_REPO" --key "$BUILD_CACHE_PREFIX-" \
-            --ref "$GITHUB_REF" --limit 100 --json id,key \
-            --jq '.[] | [.id, .key] | @tsv' |
-            while IFS=$'\t' read -r CACHE_ID CACHE_KEY; do
-              [ -n "$CACHE_ID" ] || continue
-              [ "$CACHE_KEY" = "$BUILD_CACHE_KEY" ] && continue
-              gh cache delete "$CACHE_ID" --repo "$GH_REPO" ||
-                echo "warning: failed to delete cache $CACHE_ID ($CACHE_KEY)"
-            done
-
-          echo "cache rollover done, kept: $BUILD_CACHE_KEY"
+            ### 刷机
+            - 用 LuCI 备份/升级刷 `Pig-fiberhome_hg5585f-ct-squashfs-sysupgrade.itb`；首次刷建议不保留配置。
+            - 刷后验证：`lsusb -t` 硬盘应在 5000M；`lsmod | grep ledtrig` 应有 ledtrig_usbport；两 USB 灯亮。
+          files: output/*
