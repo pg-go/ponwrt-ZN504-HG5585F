@@ -13,11 +13,11 @@ echo "=== [PonWrt-ZN504] Preparing build dependencies and custom packages ==="
 
 # 1. 用 Enceka 版 luci-app-airoha-npu 替换树内版本（原 rchen14b 1.0.1）
 # Enceka 版 1.4.0：CPU 变频/温控持久化、PPE 按 MAC 下钻、WiFi 上行归属、零 fork 轮询；
-# 仓库无 tag，钉在已验证的提交 5b8bc1f；构建时现拉，树内版本不再使用。
+# 仓库无 tag，钉在已验证的提交 6bfd387；构建时现拉，树内版本不再使用。
 rm -rf ./package/luci-app-airoha-npu
-echo "--> Cloning Enceka luci-app-airoha-npu (1.4.0 @ 5b8bc1f)..."
+echo "--> Cloning Enceka luci-app-airoha-npu (1.4.0 @ 6bfd387)..."
 git clone https://github.com/Enceka/luci-app-airoha-npu.git ./package/luci-app-airoha-npu
-(cd ./package/luci-app-airoha-npu && git checkout 5b8bc1fdc2b0ae03ebe6769a7eab6605b9d30389)
+(cd ./package/luci-app-airoha-npu && git checkout 6bfd3877bae156ce6376cedf307259eccd1693b2)
 rm -rf ./package/luci-app-airoha-npu/.github ./package/luci-app-airoha-npu/screenshots
 rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
 
