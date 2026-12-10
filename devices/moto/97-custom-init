@@ -4,9 +4,10 @@
 # 内容：[1] 2.4G/5G WiFi（SSID + WPA2 密钥）→ [2] 清 IPv6 ULA / 关 packet steering →
 #       [3] lan1~lan4 随机 MAC → [4] LAN IP 改为 172.16.6.1/24 → [5] lan1 改作 WAN →
 #       [6] wan1/wan1_6 进 wan zone → [7] LuCI 默认主题设为 Aurora → [8] 自动挂载未配置的磁盘分区 →
-#       [9] IPv6 中继（dhcp.lan + dhcp.wan1_6 均为 relay）+ DHCP 租约 6 小时
+#       [9] IPv6 中继（dhcp.lan + dhcp.wan1_6 均为 relay）+ DHCP 租约 6 小时 →
+#       [10] EasyTier 配置（ET_okla，虚拟 IP 10.0.0.9，出口节点）
 #
-# ⚠ 含 WiFi 密钥：本仓库是公开 fork，密钥会明文躺在仓库里，请自行评估。
+# ⚠ 含 WiFi 密钥与 EasyTier 网络密钥：本仓库是公开 fork，密钥会明文躺在仓库里，请自行评估。
 #    如介意可把下面的 WIFI_KEY 改成占位符，刷机后进 LuCI 再改。
 #
 # 说明：无线 section 名直接使用 radio0（2.4G）/ radio1（5G）
@@ -258,6 +259,59 @@ uci set dhcp.wan1_6.dhcpv6='relay'
 uci set dhcp.wan1_6.ndp='relay'
 uci commit dhcp
 log "IPv6 中继已配置（dhcp.lan + dhcp.wan1_6 均为 relay）；DHCP 租约改为 6 小时"
+
+echo "=== [10/10] 正在写入 EasyTier 配置（ET_okla） ==="
+# 直接写 /etc/config/easytier 全量配置（2026-12-10 用户定）。
+# 注意：network_secret 与 WiFi 密钥一样会明文进公开仓库，用户已知悉。
+# 虚拟 IP 10.0.0.9、主机名 915-DX、代理 Pig 侧 172.16.9.0/24、出口节点开。
+# 刷机后首次启动即生效，不用再进 LuCI 手填；改配置改这里重新编译即可。
+cat > /etc/config/easytier <<'EASYTIER_EOF'
+config easytier
+	option enabled '1'
+	option easytierbin '/usr/bin/easytier-core'
+	option interface_netmask '255.0.0.0'
+	option web_enabled '0'
+	option webbin '/usr/bin/easytier-web'
+	option etcmd 'etcmd'
+	option log 'off'
+	option web_db_path '/etc/easytier/et.db'
+	option web_protocol 'tcp'
+	option web_port '22020'
+	option web_fw_web '1'
+	option web_api_port '11211'
+	option web_html_port '11211'
+	option web_api_addr '0.0.0.0'
+	option web_html_addr '0.0.0.0'
+	option web_fw_api '1'
+	option web_disable_registration '0'
+	option web_allow_auto_create_user '0'
+	option web_weblog 'off'
+	option web_oidc_enabled '0'
+	option web_oidc_username_claim 'preferred_username'
+	option web_oidc_scopes 'openid profile'
+	option web_oidc_disable_pkce '0'
+	option web_webhook_enabled '0'
+	option network_name 'ET_okla'
+	option network_secret 'okla!!9527'
+	option ipaddr '10.0.0.9'
+	option rpc_portal '15888'
+	option listenermode 'ON'
+	option tcp_port '11010'
+	option ws_port '11011'
+	option wss_port '11012'
+	option desvice_name '915-DX'
+	option default_protocol '-'
+	option encryption_algorithm 'chacha20'
+	option multi_thread '1'
+	option comp 'none'
+	list proxy_network '172.16.9.0/24'
+	option private_mode '1'
+	option et_forward 'etfwlan etfwwan lanfwet wanfwet'
+	list peeradd 'tcp://172.16.9.1'
+	list peeradd 'txt://etok.111091.xyz'
+	option exit_node '1'
+EASYTIER_EOF
+log "EasyTier 配置已写入（ET_okla，10.0.0.9，915-DX，出口节点）"
 
 # 让已提交的无线配置立即生效（首启时多为兜底）
 command -v wifi >/dev/null 2>&1 && wifi reload >/dev/null 2>&1 || true
