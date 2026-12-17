@@ -9,8 +9,8 @@ offloading does not register unsupported virtual TUN devices.
 
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
-@@ -524,6 +524,17 @@ function nft_try_fullcone() {
- 	return ok;
+@@ -503,6 +503,17 @@ function nft_try_hw_offload(devices) {
+ 	return (rc == 0);
  }
  
 +function is_l3_tun_device(dev) {
@@ -24,9 +24,9 @@ offloading does not register unsupported virtual TUN devices.
 +	return (dev_type == "65534");
 +}
 +
- function nft_try_masq_fullcone() {
- 	let nft_test =
- 		'add table inet fw4-masq-fullcone-test; ' +
+ 
+ return {
+ 	read_kernel_version: function() {
 @@ -575,8 +586,11 @@ return {
  		if (!devices)
  			return null;

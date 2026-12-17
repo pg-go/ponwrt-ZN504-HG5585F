@@ -15,6 +15,9 @@ Subject: [PATCH] firewall4: harden hw flowtable device resolution and fallback f
    individually and drop only offending devices instead of silently
    downgrading the entire flowtable to software offloading.
 
+Moto-Pig-2 note: hunk 2 re-anchored from nft_try_masq_fullcone() to the
+trailing return block because the fullcone NAT patch is not carried here.
+
 ---
 --- a/root/usr/share/ucode/fw4.uc
 +++ b/root/usr/share/ucode/fw4.uc
@@ -69,9 +72,9 @@ Subject: [PATCH] firewall4: harden hw flowtable device resolution and fallback f
 +	return (dev_type != "1" && dev_type != "512");
 +}
 +
- function nft_try_masq_fullcone() {
- 	let nft_test =
- 		'add table inet fw4-masq-fullcone-test; ' +
+ 
+ return {
+ 	read_kernel_version: function() {
 @@ -586,16 +619,29 @@
  		if (!devices)
  			return null;
