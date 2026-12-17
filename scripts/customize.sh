@@ -241,23 +241,6 @@ for p in easytier-noweb luci-app-easytier; do
 done
 rm -rf "$ET_TMP"
 
-# --- luci-app-netpath（NetPath 仪表盘）---
-# 源：pg-go/luci-app-netpath（用户自有项目）。包在子目录 luci-app-netpath/，
-# 拷出子目录；默认分支 main。
-NP_TMP="$(mktemp -d)/netpath"
-if ! clone https://github.com/pg-go/luci-app-netpath "$NP_TMP" main; then
-  echo "::error::pg-go/luci-app-netpath 拉取失败，luci-app-netpath 会被 defconfig 剔除"
-  exit 1
-fi
-if [ ! -f "$NP_TMP/luci-app-netpath/Makefile" ]; then
-  echo "::error::$NP_TMP/luci-app-netpath/Makefile 不存在（上游改结构了？）"
-  exit 1
-fi
-rm -rf "$PKG_DIR/luci-app-netpath"
-cp -a "$NP_TMP/luci-app-netpath" "$PKG_DIR/"
-echo "✅ 已拷贝: luci-app-netpath"
-rm -rf "$NP_TMP"
-
 # --- luci-app-harbor-file-pro（HarborFile Pro 文件管理）---
 # 源：whzhni1/luci-app-harbor-file-pro。包在子目录 luci-app-harbor-file-pro/，
 # 拷出子目录；纯 ucode 应用无编译，依赖 rpcd/ucode 系列标准包。
@@ -386,7 +369,7 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
   echo "=========================================="
   # 必装插件（configs/release.config 第 8 节里是 =y 的那几个）必须进索引，
   # 否则 defconfig 会静默剔除。任一项没进索引，直接报错退出。
-  REQUIRED="easytier-noweb luci-app-easytier maofan-data luci-theme-maofan luci-app-maofan luci-app-netpath luci-app-harbor-file-pro luci-app-dufs momo luci-app-momo"
+  REQUIRED="easytier-noweb luci-app-easytier maofan-data luci-theme-maofan luci-app-maofan luci-app-harbor-file-pro luci-app-dufs momo luci-app-momo"
   HARD_MISS=""
   for r in $REQUIRED; do
     grep -qx "Package: $r" tmp/.packageinfo 2>/dev/null || HARD_MISS="$HARD_MISS $r"
