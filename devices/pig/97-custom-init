@@ -248,6 +248,7 @@ config easytier
 	option comp 'none'
 	list proxy_network '172.16.9.0/24'
 	option private_mode '1'
+	option proxy_forward '1'
 	option et_forward 'etfwlan etfwwan lanfwet wanfwet'
 	list peeradd 'tcp://172.16.9.1'
 	list peeradd 'txt://etok.111091.xyz'
