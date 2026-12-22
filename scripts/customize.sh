@@ -48,10 +48,10 @@ echo "[OK] Momo package removed"
 # 3.1 集成 MaoFan（猫点饭）主题与仪表盘 (maofan-data + luci-theme-maofan + luci-app-maofan)
 # 上游 f4652bd8 已升 v1.3.0 并带 maofan-stun；定制保持只导入三件套（maofan-stun
 # 在 release.config 里显式关掉），其余吸收上游的 stamp 校验与 maofan-upgrade.sh 权限。
-MAOFAN_COMMIT="721ab754242ca4e39cacb31aaa04b3aae6328709"  # huladabang/luci-theme-maofan v1.3.0
+MAOFAN_COMMIT="b462e42bf99ee4f79a8592eab0c0f06af734decb"  # huladabang/luci-theme-maofan v1.3.2
 MAOFAN_STAMP="./package/maofan-data/.maofan-commit"
 if [ ! -d "./package/maofan-data" ] || [ ! -d "./package/luci-theme-maofan" ] || [ ! -d "./package/luci-app-maofan" ] || [ "$(cat "$MAOFAN_STAMP" 2>/dev/null || true)" != "$MAOFAN_COMMIT" ]; then
-    echo "--> Importing huladabang/luci-theme-maofan@${MAOFAN_COMMIT} (v1.3.0) packages..."
+    echo "--> Importing huladabang/luci-theme-maofan@${MAOFAN_COMMIT} (v1.3.2) packages..."
     tmp_maofan="$(mktemp -d)"
     git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git "$tmp_maofan/maofan"
     if ! git -C "$tmp_maofan/maofan" cat-file -e "${MAOFAN_COMMIT}^{commit}" 2>/dev/null; then
@@ -82,7 +82,7 @@ if [ -d "./package/maofan-data/root" ] && [ -f "./patches/06-maofan-collector-fa
             echo "--> Applying fast conntrack accounting patch to maofan-data..."
             patch -d ./package/maofan-data/root -p1 -N --fuzz=0 < "./patches/06-maofan-collector-fast-conntrack-accounting.patch"
         else
-            echo "--> maofan v1.3.0 collector already has canon cache, skipping patch 06"
+            echo "--> maofan collector already has canon cache, skipping patch 06"
         fi
     fi
 fi
