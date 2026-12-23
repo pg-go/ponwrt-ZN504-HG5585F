@@ -1,0 +1,32 @@
+name: Cleanup old releases (one-time)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete all releases except the 2026-12-17 Moto/Pig pair
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP1: v2026.12.17-0758-moto
+          KEEP2: v2026.12.17-0831-pig
+        run: |
+          gh api "repos/${{ github.repository }}/releases?per_page=100" --paginate \
+            --jq '.[] | "\(.id) \(.tag_name)"' > /tmp/releases.txt
+          echo "total: $(wc -l < /tmp/releases.txt)"
+          while read -r id tag; do
+            if [ "$tag" = "$KEEP1" ] || [ "$tag" = "$KEEP2" ]; then
+              echo "keep $tag"
+              continue
+            fi
+            echo "delete $tag ($id)"
+            gh api -X DELETE "repos/${{ github.repository }}/releases/$id" || true
+            gh api -X DELETE "repos/${{ github.repository }}/git/refs/tags/$tag" || true
+          done < /tmp/releases.txt
+          echo "=== remaining ==="
+          gh api "repos/${{ github.repository }}/releases?per_page=100" --jq '.[].tag_name'
