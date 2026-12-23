@@ -288,6 +288,26 @@ rm -rf "$DF_TMP"
 rm -rf "package/feeds/luci/luci-app-dufs"
 echo "✅ 已删除 feed 版 luci-app-dufs（只留 custom 版）"
 
+# --- clientstatus + luci-app-clientstatus（已连接设备）---
+# 源：pg-go/luci-app-clientstatus（用户自有 fork）。仓库根目录下两个子目录
+# clientstatus（C 守护进程）与 luci-app-clientstatus（Lua 界面，带 zh-cn 包），
+# 拷出子目录。默认启用（包内 conf enabled=1）。
+CS_TMP="$(mktemp -d)/clientstatus"
+if ! clone https://github.com/pg-go/luci-app-clientstatus "$CS_TMP" main; then
+  echo "::error::pg-go/luci-app-clientstatus 拉取失败，clientstatus / luci-app-clientstatus 会被 defconfig 剔除"
+  exit 1
+fi
+for p in clientstatus luci-app-clientstatus; do
+  if [ ! -f "$CS_TMP/$p/Makefile" ]; then
+    echo "::error::$CS_TMP/$p/Makefile 不存在（上游改结构了？）"
+    exit 1
+  fi
+  rm -rf "$PKG_DIR/$p"
+  cp -a "$CS_TMP/$p" "$PKG_DIR/"
+  echo "✅ 已拷贝: $p"
+done
+rm -rf "$CS_TMP"
+
 # --- sing-box：升到最新正式版 1.14.8（feed 只有 1.14.3）---
 # 做法：直接改 feed 里的 Makefile（feeds/packages/net/sing-box/Makefile），
 # 只改版本号+源码哈希，不拷包、不删软链。
@@ -369,7 +389,7 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
   echo "=========================================="
   # 必装插件（configs/release.config 第 8 节里是 =y 的那几个）必须进索引，
   # 否则 defconfig 会静默剔除。任一项没进索引，直接报错退出。
-  REQUIRED="easytier-noweb luci-app-easytier maofan-data luci-theme-maofan luci-app-maofan luci-app-harbor-file-pro luci-app-dufs momo luci-app-momo"
+  REQUIRED="easytier-noweb luci-app-easytier maofan-data luci-theme-maofan luci-app-maofan luci-app-harbor-file-pro luci-app-dufs clientstatus luci-app-clientstatus momo luci-app-momo"
   HARD_MISS=""
   for r in $REQUIRED; do
     grep -qx "Package: $r" tmp/.packageinfo 2>/dev/null || HARD_MISS="$HARD_MISS $r"
