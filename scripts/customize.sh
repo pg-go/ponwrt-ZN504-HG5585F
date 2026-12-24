@@ -288,27 +288,7 @@ rm -rf "$DF_TMP"
 rm -rf "package/feeds/luci/luci-app-dufs"
 echo "✅ 已删除 feed 版 luci-app-dufs（只留 custom 版）"
 
-# --- clientstatus + luci-app-clientstatus（已连接设备）---
-# 源：pg-go/luci-app-clientstatus（用户自有 fork）。仓库根目录下两个子目录
-# clientstatus（C 守护进程）与 luci-app-clientstatus（Lua 界面，带 zh-cn 包），
-# 拷出子目录。默认启用（包内 conf enabled=1）。
-CS_TMP="$(mktemp -d)/clientstatus"
-if ! clone https://github.com/pg-go/luci-app-clientstatus "$CS_TMP" main; then
-  echo "::error::pg-go/luci-app-clientstatus 拉取失败，clientstatus / luci-app-clientstatus 会被 defconfig 剔除"
-  exit 1
-fi
-for p in clientstatus luci-app-clientstatus; do
-  if [ ! -f "$CS_TMP/$p/Makefile" ]; then
-    echo "::error::$CS_TMP/$p/Makefile 不存在（上游改结构了？）"
-    exit 1
-  fi
-  rm -rf "$PKG_DIR/$p"
-  cp -a "$CS_TMP/$p" "$PKG_DIR/"
-  echo "✅ 已拷贝: $p"
-done
-rm -rf "$CS_TMP"
-
-# --- sing-box：升到最新正式版 1.14.8（feed 只有 1.14.3）---
+# --- sing-box：编译时自动跟 SagerNet 最新正式版（2026-12-24 用户定）---
 # 做法：直接改 feed 里的 Makefile（feeds/packages/net/sing-box/Makefile），
 # 只改版本号+源码哈希，不拷包、不删软链。
 # 2026-12-07 教训：拷到 package/custom/sing-box 会断掉相对引用
@@ -317,20 +297,36 @@ rm -rf "$CS_TMP"
 #   致 GO_ARCH_DEPENDS 为空，生成的 Kconfig 出现空的 depends on，
 #   make defconfig 在 tmp/.config-package.in 报 syntax error，构建失败。
 # 所以 feed 包一律原地改版，别往 package/custom 里拷。
-# 1.14.8 是 SagerNet 2026-12-06 发布的正式版；哈希是事先算好的
-# codeload v1.14.8 tarball 的 sha256；feed 的 100-use-system-libcronet.patch
-# 已验过能干净打到 1.14.8 上；go.mod 要 Go 1.26，feed 的 Go 是 1.27，够。
+# 自动更新：查 GitHub API 最新 release tag，下载 codeload tarball 算 sha256。
+# 查不到/下载失败时回退到已验证的 1.14.8，不让网络问题挂掉整个构建。
+# 注意：新版若与 feed 的 100-use-system-libcronet.patch 冲突，构建会在
+# sing-box prepare 阶段失败，届时看日志再处理。
 SB_MAKEFILE="feeds/packages/net/sing-box/Makefile"
 if [ ! -f "$SB_MAKEFILE" ]; then
   echo "::error::feed 里找不到 sing-box（$SB_MAKEFILE 不存在）"
   exit 1
 fi
-sed -i -e 's/^PKG_VERSION:=.*/PKG_VERSION:=1.14.8/' \
-       -e 's/^PKG_HASH:=.*/PKG_HASH:=253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2/' \
+SB_VERSION="1.14.8"
+SB_HASH="253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2"
+_sb_tag="$(curl -fsSL ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} https://api.github.com/repos/SagerNet/sing-box/releases/latest 2>/dev/null | sed -n 's/.*"tag_name": *"v\([0-9][0-9.]*\)".*/\1/p' | head -n 1)"
+if [ -n "$_sb_tag" ]; then
+  _sb_tmp="$(mktemp)"
+  if curl -fsSL "https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v${_sb_tag}" -o "$_sb_tmp" 2>/dev/null; then
+    _sb_hash="$(sha256sum "$_sb_tmp" | cut -d' ' -f1)"
+    if [ "${#_sb_hash}" = "64" ]; then
+      SB_VERSION="$_sb_tag"
+      SB_HASH="$_sb_hash"
+      echo "sing-box 最新正式版 v${SB_VERSION}，sha256 ${SB_HASH}"
+    fi
+  fi
+  rm -f "$_sb_tmp"
+fi
+sed -i -e "s/^PKG_VERSION:=.*/PKG_VERSION:=${SB_VERSION}/" \
+       -e "s/^PKG_HASH:=.*/PKG_HASH:=${SB_HASH}/" \
        "$SB_MAKEFILE"
-grep -qxF "PKG_VERSION:=1.14.8" "$SB_MAKEFILE" || { echo "::error::sing-box 版本号没改上"; exit 1; }
-grep -qxF "PKG_HASH:=253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2" "$SB_MAKEFILE" || { echo "::error::sing-box 哈希没改上"; exit 1; }
-echo "✅ sing-box 已升到 1.14.8（feed 版原地改版）"
+grep -qxF "PKG_VERSION:=${SB_VERSION}" "$SB_MAKEFILE" || { echo "::error::sing-box 版本号没改上"; exit 1; }
+grep -qxF "PKG_HASH:=${SB_HASH}" "$SB_MAKEFILE" || { echo "::error::sing-box 哈希没改上"; exit 1; }
+echo "✅ sing-box 已升到 ${SB_VERSION}（feed 版原地改版）"
 
 # --- Momo：momo（sing-box 透明代理）+ luci-app-momo ---
 # 源：nikkinikki-org/OpenWrt-momo（与 Nikki 同一开发者；内核是 sing-box，
@@ -389,7 +385,7 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
   echo "=========================================="
   # 必装插件（configs/release.config 第 8 节里是 =y 的那几个）必须进索引，
   # 否则 defconfig 会静默剔除。任一项没进索引，直接报错退出。
-  REQUIRED="easytier-noweb luci-app-easytier maofan-data luci-theme-maofan luci-app-maofan luci-app-harbor-file-pro luci-app-dufs clientstatus luci-app-clientstatus momo luci-app-momo"
+  REQUIRED="easytier-noweb luci-app-easytier maofan-data luci-theme-maofan luci-app-maofan luci-app-harbor-file-pro luci-app-dufs momo luci-app-momo"
   HARD_MISS=""
   for r in $REQUIRED; do
     grep -qx "Package: $r" tmp/.packageinfo 2>/dev/null || HARD_MISS="$HARD_MISS $r"
